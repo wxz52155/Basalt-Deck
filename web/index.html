@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Basalt Deck · 本地推理控制台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" type="image/png" sizes="64x64" href="data:image/png;base64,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">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="app">
+    <div class="ambient ambient-a"></div>
+    <div class="ambient ambient-b"></div>
+
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none">
+            <rect width="40" height="40" rx="12" fill="url(#bg)"/>
+            <path d="M20 7.5 30.5 13.6v12.8L20 32.5 9.5 26.4V13.6L20 7.5Z" fill="#15171c" fill-opacity=".92"/>
+            <path d="M20 7.5 30.5 13.6 20 19.7 9.5 13.6 20 7.5Z" fill="#ffd08a"/>
+            <path d="M20 19.7 30.5 13.6v12.8L20 32.5V19.7Z" fill="#ff8a3d"/>
+            <path d="M20 19.7 9.5 13.6v12.8L20 32.5V19.7Z" fill="#ff5a1f"/>
+            <defs><linearGradient id="bg" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse"><stop stop-color="#ff9a4d"/><stop offset="1" stop-color="#ff5a1f"/></linearGradient></defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">Basalt Deck</div>
+          <div class="brand-sub">本地推理控制台</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <div class="nav-label">工作台</div>
+        <button class="nav-item" data-nav="dashboard"><span class="nav-ic" data-ic="dashboard"></span><span>总览</span></button>
+        <button class="nav-item" data-nav="models"><span class="nav-ic" data-ic="cube"></span><span>模型与预设</span></button>
+        <button class="nav-item" data-nav="preflight"><span class="nav-ic" data-ic="gauge"></span><span>内存预检</span><span class="nav-badge" id="navPreflightBadge"></span></button>
+        <button class="nav-item" data-nav="chat"><span class="nav-ic" data-ic="chat"></span><span>对话测试</span></button>
+        <button class="nav-item" data-nav="monitor"><span class="nav-ic" data-ic="monitor"></span><span>实时监控</span></button>
+        <div class="nav-label">工具</div>
+        <button class="nav-item" data-nav="logs"><span class="nav-ic" data-ic="terminal"></span><span>服务日志</span><span class="nav-dot" id="navLogDot"></span></button>
+        <button class="nav-item" data-nav="connect"><span class="nav-ic" data-ic="plug"></span><span>接入客户端</span></button>
+        <button class="nav-item" data-nav="settings"><span class="nav-ic" data-ic="settings"></span><span>设置</span></button>
+      </nav>
+
+      <div class="side-spacer"></div>
+      <div class="side-engine" id="sideEngine"></div>
+      <button class="side-quit" data-action="quit-app"><span data-ic="power"></span>退出 Basalt Deck</button>
+    </aside>
+    <div class="sidebar-mask" id="sidebarMask" data-action="close-sidebar"></div>
+
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn mobile-menu" data-action="open-sidebar" aria-label="打开菜单"><span data-ic="menu"></span></button>
+        <div class="topbar-title">
+          <h1 id="pageTitle">总览</h1>
+          <p id="pageSub">正在连接本地引擎…</p>
+        </div>
+        <div class="topbar-right">
+          <div class="hw-pill" id="hwPill"></div>
+          <button class="icon-btn" id="themeToggle" data-action="toggle-theme" title="切换明暗主题"><span data-ic="moon"></span></button>
+          <div class="top-service" id="topService"></div>
+          <button class="btn btn-primary" id="topStartBtn" data-action="toggle-service"></button>
+          <button class="icon-btn" id="topRestartBtn" data-action="restart-service" title="重启服务"><span data-ic="refresh"></span></button>
+        </div>
+      </header>
+
+      <main class="content" id="content">
+        <section class="view" id="view-dashboard"></section>
+        <section class="view" id="view-models"></section>
+        <section class="view" id="view-preflight"></section>
+        <section class="view" id="view-chat"></section>
+        <section class="view" id="view-monitor"></section>
+        <section class="view" id="view-logs"></section>
+        <section class="view" id="view-connect"></section>
+        <section class="view" id="view-settings"></section>
+      </main>
+    </div>
+
+    <div id="toastRoot" class="toast-root"></div>
+    <div id="modalRoot"></div>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

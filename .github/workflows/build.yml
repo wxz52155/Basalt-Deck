@@ -1,0 +1,98 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '手动发布版本号（如 v2.1.1）；留空则只构建 Artifact，不创建 Release'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build BasaltDeck.exe (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller "pyside6-essentials==6.8.*"
+
+      - name: Build exe
+        run: python build_exe.py
+
+      - name: Package artifacts
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } elseif ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "dev-${{ github.run_number }}" }
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item dist\BasaltDeck.exe release\BasaltDeck.exe
+          Compress-Archive -Path dist\BasaltDeck.exe -DestinationPath "release\BasaltDeck-$tag-windows-x64.zip" -Force
+          Get-ChildItem release | Format-Table Name, Length
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BasaltDeck-windows-x64
+          path: release/*
+          if-no-files-found: error
+
+      - name: Create Release (tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/BasaltDeck.exe
+            release/BasaltDeck-${{ github.ref_name }}-windows-x64.zip
+          body: |
+            ## 下载与使用
+
+            - **`BasaltDeck.exe`**：Windows 10/11 x64 单文件桌面版，下载后双击即可运行（首次运行会在同目录创建 `data/`）。
+            - **`BasaltDeck-${{ github.ref_name }}-windows-x64.zip`**：exe 的 zip 打包版，方便备份或解压使用。
+
+            > 启动器内置「检查更新」，会自动读取本仓库的最新 Release；如 GitHub 直连不畅，可在「设置 → 在线更新与镜像」切换 `gh-proxy.com` / `ghfast.top` / `moeyy.xyz` / `hub.gitmirror.com` 镜像。
+
+            详细说明见 [README](https://github.com/wxz52155/Basalt-Deck#readme)。
+
+      - name: Create / update Release (manual tag)
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ inputs.tag }}"
+          $zip = "release\BasaltDeck-$tag-windows-x64.zip"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag 已存在，上传/覆盖资产"
+            gh release upload $tag release\BasaltDeck.exe $zip --clobber
+          } else {
+            Write-Host "创建 Release $tag"
+            $notes = @"
+          ## 下载与使用
+
+          - **BasaltDeck.exe**：Windows 10/11 x64 单文件桌面版，下载后双击即可运行。
+          - **BasaltDeck-$tag-windows-x64.zip**：exe 的 zip 打包版。
+
+          详细说明见 https://github.com/wxz52155/Basalt-Deck#readme 。
+          "@
+            gh release create $tag release\BasaltDeck.exe $zip --target "${{ github.sha }}" --title "Basalt Deck $tag" --notes $notes
+          }

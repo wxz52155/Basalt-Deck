@@ -1,0 +1,28 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- 本地桌面运行时（体积大，不进仓库）----
+desktop/runtime/
+
+# ---- 运行时数据（配置/密钥/日志/缓存）----
+data/
+!data/.gitkeep
+
+# ---- 构建产物 ----
+build/
+dist/
+*.spec
+*.exe
+*.exe.old
+*.zip
+release/
+
+# ---- 编辑器/系统 ----
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
