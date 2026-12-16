@@ -27,7 +27,7 @@ from pathlib import Path
 
 APP_NAME = "Basalt Deck"
 APP_ID = "basalt-deck"
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.1.3"
 REPO_APP = "wxz52155/Basalt-Deck"
 REPO_ENGINE = "jesdga95/basalt"
 GITHUB_API = "https://api.github.com"

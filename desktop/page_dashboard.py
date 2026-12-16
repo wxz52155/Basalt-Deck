@@ -439,9 +439,14 @@ class DashboardPage(QWidget):
             draft = copy.deepcopy(self.app.draft or {})
             draft["start_model"] = alias
             self.app.draft = copy.deepcopy(draft)
-            self.app.post_draft(draft, on_done=lambda _r: self.app.toast(f"已选择 {alias}，点「启动此模型」即可直接部署", "ok", 2400),
-                                on_fail=lambda m: self.app.toast(f"保存失败：{m}", "error"))
             self.refresh()
+
+            def _saved(_r):
+                self.app.on_draft_changed()
+                self.app.toast(f"已选择 {alias}，点「启动此模型」即可直接部署", "ok", 2400)
+
+            self.app.post_draft(draft, on_done=_saved,
+                                on_fail=lambda m: self.app.toast(f"保存失败：{m}", "error"))
 
     def _on_main_action(self):
         state = ((self.app.status or {}).get("service") or {}).get("state", "stopped")

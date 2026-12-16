@@ -49,15 +49,54 @@ def _ensure_assets():
             pass
 
 
+def _probe_ping():
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/ping", timeout=0.9) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+
+
+def _shutdown_existing():
+    """Ask the Deck backend on PORT to exit (keeps any running model service alive)."""
+    import urllib.request
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/shutdown", data=b'{"stop_service": false}',
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception:
+        pass
+
+
 def _start_backend():
-    """在后台线程里启动 Deck 本地 HTTP 服务；端口被占用时返回 None（复用已有实例）。"""
+    """在后台线程里启动 Deck 本地 HTTP 服务；端口被同版本实例占用时复用，被旧版本占用则接管。"""
     import server  # noqa: WPS433  (延迟导入，确保 sys.path 已就绪)
 
+    want = getattr(server, "APP_VERSION", "")
+    httpd = None
     try:
         httpd, _core = server.create_server(port=PORT, host="127.0.0.1", base_dir=BASE)
     except OSError:
-        # 已有 Deck 实例在监听该端口：直接复用，不再重复启动
-        return None
+        info = _probe_ping()
+        got = str((info or {}).get("version") or "")
+        if info and want and got and got != want:
+            # 端口上是旧版本后端（比如升级 exe 后旧进程还在跑）：让它退出后由新版本接管，
+            # 否则旧后端不认识新字段/新参数（例如 start_model），选了模型也会被切回第一个。
+            print(f"[launcher] replacing older backend {got} -> {want}", flush=True)
+            _shutdown_existing()
+            deadline = time.time() + 7.0
+            while time.time() < deadline:
+                time.sleep(0.25)
+                try:
+                    httpd, _core = server.create_server(port=PORT, host="127.0.0.1", base_dir=BASE)
+                    break
+                except OSError:
+                    continue
+        if httpd is None:
+            # 已有同版本实例在监听该端口：直接复用，不再重复启动
+            return None
     t = threading.Thread(target=httpd.serve_forever, name="deck-http", daemon=True)
     t.start()
     return httpd

@@ -30,7 +30,7 @@ from ui_kit import HBox, Pill, Tag, Toast, VBox, icon_button, label
 
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "Basalt Deck"
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.1.3"
 BASE = Path(sys.executable).resolve().parent if FROZEN else HERE.parent
 RES_DIR = Path(getattr(sys, "_MEIPASS", "")) if FROZEN and getattr(sys, "_MEIPASS", "") else BASE
 DATA_DIR = BASE / "data"
@@ -316,7 +316,8 @@ class MainWindow(QMainWindow):
         icon = QIcon(str(RES_DIR / "web" / "favicon.ico"))
         self.tray = QSystemTrayIcon(icon, self)
         self.tray.setToolTip("Basalt Deck · 本地推理控制台")
-        menu = QMenu()
+        menu = QMenu(self)
+        self.tray_menu = menu
         a_show = QAction("显示主窗口", self)
         a_show.triggered.connect(self._show_from_tray)
         a_start = QAction("启动服务", self)

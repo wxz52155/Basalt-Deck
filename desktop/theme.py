@@ -207,6 +207,18 @@ def build_qss():
 QMainWindow, QWidget#root {{ background: {c['bg']}; }}
 QWidget#pageBody, QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: 0; }}
 QToolTip {{ background: {c['panel3']}; color: {c['text']}; border: 1px solid {border_strong}; padding: 5px 8px; border-radius: 6px; }}
+QMenu {{
+    background: {c['panel']}; color: {c['text']}; border: 1px solid {border_strong};
+    border-radius: 8px; padding: 6px;
+}}
+QMenu::item {{
+    background: transparent; color: {c['text']}; padding: 7px 22px 7px 14px;
+    border-radius: 6px; margin: 1px 2px;
+}}
+QMenu::item:selected {{ background: {accent_soft}; color: {c['accent']}; }}
+QMenu::item:disabled {{ color: {c['text3']}; background: transparent; }}
+QMenu::separator {{ height: 1px; background: {border}; margin: 5px 8px; }}
+QMenu::icon {{ padding-left: 8px; }}
 
 /* ---------------- sidebar ---------------- */
 QFrame#sidebar {{ background: {c['sidebar']}; border-right: 1px solid {border}; }}
@@ -302,9 +314,11 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {accent_line}; }}
 QComboBox::drop-down {{ border: 0; width: 24px; }}
 QComboBox QAbstractItemView {{
-    background: {c['panel2']}; border: 1px solid {border_strong}; border-radius: 8px;
+    background: {c['panel2']}; color: {c['text']}; border: 1px solid {border_strong}; border-radius: 8px;
     selection-background-color: {accent_soft}; selection-color: {c['accent']}; outline: 0; padding: 4px;
 }}
+QComboBox QAbstractItemView::item {{ color: {c['text']}; padding: 6px 8px; min-height: 22px; }}
+QComboBox QAbstractItemView::item:selected {{ background: {accent_soft}; color: {c['accent']}; }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 16px; border: 0; background: transparent; }}
 QPlainTextEdit, QTextEdit, QTextBrowser {{
     background: {c['input_bg']}; border: 1px solid {border}; border-radius: 11px; padding: 8px;

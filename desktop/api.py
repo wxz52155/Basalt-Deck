@@ -52,18 +52,59 @@ def ping(timeout=0.9):
         return None
 
 
+def _expected_version():
+    """Version of the local source tree (core.py APP_VERSION)."""
+    try:
+        import re
+        txt = (BASE / "core.py").read_text(encoding="utf-8", errors="replace")
+        m = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', txt)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def _shutdown_old_backend():
+    try:
+        req = urllib.request.Request(URL + "/api/shutdown", data=b'{"stop_service": false}',
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception:
+        pass
+
+
+def _wait_ping(timeout, want=""):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        info = ping(0.6)
+        if info and (not want or not info.get("version") or str(info.get("version")) == want):
+            return True
+        time.sleep(0.3)
+    return False
+
+
 def ensure_backend(timeout=25.0):
-    """Make sure the local Deck backend is up; start it detached (pythonw) when absent."""
-    if ping():
-        return True
+    """Make sure the local Deck backend is up; start it detached (pythonw) when absent.
+
+    If an older-version backend is holding the port, ask it to exit and take over,
+    otherwise old code would silently drop new draft fields (e.g. start_model).
+    """
+    want = _expected_version()
+    info = ping()
+    if info:
+        got = str(info.get("version") or "")
+        if not want or not got or got == want:
+            return True
+        _shutdown_old_backend()
+        t0 = time.time()
+        while time.time() - t0 < 6.5 and ping(0.4):
+            time.sleep(0.25)
+        if FROZEN:
+            return _wait_ping(timeout, want)
     if FROZEN:
         # 打包后的 exe 由 launcher.py 在进程内启动后端，这里只等它就绪
-        t0 = time.time()
-        while time.time() - t0 < timeout:
-            time.sleep(0.3)
-            if ping(0.6):
-                return True
-        return False
+        return _wait_ping(timeout, want)
     exe = BASE / "desktop" / "runtime" / "Scripts" / "pythonw.exe"
     if not exe.exists():
         exe = Path(sys.executable)
@@ -80,12 +121,7 @@ def ensure_backend(timeout=25.0):
         )
     except Exception:
         pass
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        time.sleep(0.4)
-        if ping(0.6):
-            return True
-    return False
+    return _wait_ping(timeout, want)
 
 
 # --------------------------------------------------------------------------- background helpers
