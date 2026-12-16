@@ -754,7 +754,7 @@ class DeckCore:
         exe = path / "bin" / self._exe_name()
         if not exe.exists():
             return None
-        code, out, err = run_cmd([str(exe), "--version"], timeout=6, cwd=str(path))
+        code, out, err = run_cmd([str(exe), "--version"], timeout=6, cwd=str(path), env=self.build_env())
         v = parse_version(out + "\n" + err)
         return {
             "dir": str(path),
