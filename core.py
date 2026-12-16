@@ -27,7 +27,7 @@ from pathlib import Path
 
 APP_NAME = "Basalt Deck"
 APP_ID = "basalt-deck"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 REPO_APP = "wxz52155/Basalt-Deck"
 REPO_ENGINE = "jesdga95/basalt"
 GITHUB_API = "https://api.github.com"
@@ -1089,6 +1089,7 @@ class DeckCore:
                        "vram_reserve_mib": VRAM_RESERVE_MIN_MIB},
             "server": {"host": "127.0.0.1", "port": 8080, "max_loaded_models": 1,
                        "max_queue": 0, "queue_timeout": 0, "web_port": 0},
+            "start_model": entries[0]["alias"] if entries else "",
         }
 
     def _load_or_init_draft(self):
@@ -1226,7 +1227,15 @@ class DeckCore:
             "queue_timeout": self._as_int(srv_in.get("queue_timeout"), 0, 0, 86400),
             "web_port": web_port,
         }
-        return {"models": models, "engine": engine, "server": server}
+        # 启动时默认直接部署的模型（别名）：总览页/模型队列选中的模型会写到这里，生成配置时排到第一位
+        aliases_in_order = [m["alias"] for m in models]
+        start_model = str(raw.get("start_model") or "").strip()
+        if start_model:
+            hit = next((a for a in aliases_in_order if a.lower() == start_model.lower()), "")
+            start_model = hit
+        if not start_model:
+            start_model = aliases_in_order[0] if aliases_in_order else ""
+        return {"models": models, "engine": engine, "server": server, "start_model": start_model}
 
     def update_draft(self, raw: dict) -> dict:
         with self.lock:
@@ -1284,6 +1293,13 @@ class DeckCore:
             if m.get("fit_max_tokens"):
                 e["fit-max-tokens"] = True
             cfg["models"].append(e)
+
+        # 启动时直接加载选中的模型：把 draft.start_model 对应的条目排到第一位（Basalt 启动时加载第一个条目）
+        want = str(draft.get("start_model") or "").strip().lower()
+        if want and len(cfg["models"]) > 1:
+            idx = next((i for i, e in enumerate(cfg["models"]) if str(e.get("alias") or "").lower() == want), -1)
+            if idx > 0:
+                cfg["models"].insert(0, cfg["models"].pop(idx))
 
         s = draft["server"]
         server = {"host": s["host"], "port": int(s["port"])}
@@ -1674,7 +1690,26 @@ class DeckCore:
         else:
             self._add_log("Basalt 进程已退出", "info", "deck")
 
-    def start_service(self, draft_override=None) -> dict:
+    def _resolve_model_alias(self, model):
+        """把别名 / 序号 / 模型文件名解析成草稿里的模型别名；找不到返回空串。"""
+        s = str(model if model is not None else "").strip()
+        if not s:
+            return ""
+        models = (self.draft or {}).get("models") or []
+        if s.isdigit():
+            i = int(s)
+            if 0 <= i < len(models):
+                return str(models[i].get("alias") or "")
+        low = s.lower()
+        for m in models:
+            if str(m.get("alias") or "").lower() == low:
+                return str(m.get("alias") or "")
+        for m in models:
+            if Path(str(m.get("model") or "")).name.lower() == low:
+                return str(m.get("alias") or "")
+        return ""
+
+    def start_service(self, draft_override=None, model=None) -> dict:
         if draft_override is not None:
             self.update_draft(draft_override)
         with self.lock:
@@ -1682,6 +1717,36 @@ class DeckCore:
                 return {"ok": False, "message": "Basalt 服务已经在运行了"}
         if not self.install:
             return {"ok": False, "message": "没有找到 Basalt 引擎。请到「设置」里选择包含 bin\\basalt.exe 的目录。"}
+
+        # 直接部署选中的模型：写入 draft.start_model，生成配置时它会排到第一位，Basalt 启动即加载它
+        if model is not None and str(model).strip() != "":
+            picked = self._resolve_model_alias(model)
+            if not picked:
+                return {"ok": False, "message": f"没有找到这个模型：{model}"}
+            if str(self.draft.get("start_model") or "") != picked:
+                d = dict(self.draft)
+                d["start_model"] = picked
+                self.update_draft(d)
+
+        # 自动剔除文件已不存在的模型条目：一个失效条目不该卡住整个启动
+        skipped = []
+        entries_now = [m for m in (self.draft.get("models") or []) if isinstance(m, dict)]
+        missing_idx = [i for i, m in enumerate(entries_now)
+                       if str(m.get("model") or "") and not Path(str(m.get("model"))).exists()]
+        if missing_idx:
+            cur_start = str(self.draft.get("start_model") or "").lower()
+            for i in missing_idx:
+                m = entries_now[i]
+                if str(m.get("alias") or "").lower() == cur_start:
+                    return {"ok": False, "message": f"模型文件不存在：{m.get('model')}"}
+            keep = [m for i, m in enumerate(entries_now) if i not in missing_idx]
+            if not keep:
+                return {"ok": False, "message": f"模型文件不存在：{entries_now[missing_idx[0]].get('model')}"}
+            skipped = [str(entries_now[i].get("alias") or Path(str(entries_now[i].get("model") or "")).name)
+                       for i in missing_idx]
+            d = dict(self.draft)
+            d["models"] = keep
+            self.update_draft(d)
 
         info, cfg, host, port, web_port, cfg_path = self._active_server_settings()
         if info.get("mode") == "external":
@@ -1720,12 +1785,17 @@ class DeckCore:
                 return {"ok": False, "message": f"配置检查未通过：{first.get('path', '')} {first.get('message', '')}".strip(),
                         "config_check": cc}
 
+        start_alias = str((models[0].get("alias") if models else "") or "")
         try:
             proc = self._spawn(cfg_path)
         except Exception as e:
             return {"ok": False, "message": f"无法启动 Basalt：{e}"}
-        return {"ok": True, "message": "启动指令已发出，正在加载模型…", "pid": proc.pid,
-                "run_id": self.run_id, "base_url": self.base_url()}
+        msg = f"启动指令已发出，正在加载 {start_alias}…" if start_alias else "启动指令已发出，正在加载模型…"
+        if skipped:
+            msg += f"（已自动跳过 {len(skipped)} 个找不到文件的模型：{'、'.join(skipped)}）"
+        return {"ok": True, "message": msg,
+                "model": start_alias, "pid": proc.pid,
+                "run_id": self.run_id, "base_url": self.base_url(), "skipped": skipped}
 
     def _find_listening_pid(self, port):
         code, out, _ = run_cmd(["netstat", "-ano", "-p", "tcp"], timeout=4) if IS_WIN else (0, "", "")
@@ -1792,9 +1862,10 @@ class DeckCore:
             self.error_message = ""
         return {"ok": True, "message": "服务当前没有在运行"}
 
-    def restart_service(self, draft_override=None) -> dict:
+    def restart_service(self, draft_override=None, model=None) -> dict:
         # If an external server holds the port, ask the UI to confirm a stop first.
         st = self.status()
+        cur = st["service"].get("model")
         if st["service"]["state"] not in ("stopped", "error"):
             if st["service"]["owned"]:
                 self.stop_service()
@@ -1802,7 +1873,10 @@ class DeckCore:
             else:
                 return {"ok": False, "needs_confirm": True,
                         "message": "当前是外部启动的 Basalt 服务，重启需要先停止它。"}
-        return self.start_service(draft_override)
+        # 重启默认仍部署刚才那个模型（除非显式指定了别的）
+        if model is None and cur:
+            model = self._resolve_model_alias(cur) or None
+        return self.start_service(draft_override, model=model)
 
     # ------------------------------ preflight ------------------------------
     def run_doctor(self, config_path=None, model_dir=None) -> dict:

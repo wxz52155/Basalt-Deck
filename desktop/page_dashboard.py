@@ -1,8 +1,10 @@
 """总览 page: hero + speed panel + KPI cards + memory anatomy + throughput chart + queue + logs."""
+import copy
+import os
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QSizePolicy,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 import api
@@ -77,6 +79,12 @@ class DashboardPage(QWidget):
         col.addWidget(self.err_box)
         # actions
         act = HBox(spacing=9)
+        self.btn_pick = QPushButton("  选择模型")
+        self.btn_pick.setObjectName("outline")
+        self.btn_pick.setIcon(icons.icon("cube", theme.C["text"], 14))
+        self.btn_pick.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pick.setFixedHeight(40)
+        self.btn_pick.clicked.connect(self._on_pick_model)
         self.btn_main = QPushButton()
         self.btn_main.setObjectName("primary")
         self.btn_main.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -93,6 +101,7 @@ class DashboardPage(QWidget):
         self.btn_official.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_official.setFixedHeight(40)
         self.btn_official.clicked.connect(self.app.open_official)
+        act.addWidget(self.btn_pick)
         act.addWidget(self.btn_main)
         act.addWidget(self.btn_sub)
         act.addWidget(self.btn_official)
@@ -359,10 +368,85 @@ class DashboardPage(QWidget):
         self.mem_mode = "plan" if self.sender() is self.btn_mem_plan else "live"
         self._render_memory()
 
+    def _start_alias(self):
+        """启动服务时默认直接部署的模型别名（draft.start_model，回退到第一个模型）。"""
+        draft = self.app.draft or {}
+        entries = draft.get("models") or []
+        if not entries:
+            return ""
+        want = str(draft.get("start_model") or "")
+        hit = next((m for m in entries if str(m.get("alias") or "") == want), None)
+        return str((hit or entries[0]).get("alias") or "")
+
+    def _alias_for_model(self, name):
+        """把服务返回的模型名（别名 / 文件名 / 外部 id）对回草稿里的别名。"""
+        entries = (self.app.draft or {}).get("models") or []
+        low = str(name or "").strip().lower()
+        if not low:
+            return ""
+        for m in entries:
+            if str(m.get("alias") or "").lower() == low:
+                return str(m.get("alias") or "")
+        for m in entries:
+            stem = os.path.basename(str(m.get("model") or "")).lower()
+            if stem.endswith(".basalt"):
+                stem = stem[:-7]
+            if stem and stem == low:
+                return str(m.get("alias") or "")
+        for m in entries:
+            a = str(m.get("alias") or "").lower()
+            if a and a in low:
+                return str(m.get("alias") or "")
+        return ""
+
+    def _on_pick_model(self):
+        draft = self.app.draft or {}
+        entries = draft.get("models") or []
+        if not entries:
+            self.app.toast("还没有配置模型，先到「模型与预设」添加", "warn")
+            return
+        state = ((self.app.status or {}).get("service") or {}).get("state", "stopped")
+        op = state in ("ready", "external")
+        raw_loaded = str(((self.app.status or {}).get("service") or {}).get("model") or "")
+        loaded = self._alias_for_model(raw_loaded) or raw_loaded
+        start_alias = self._start_alias()
+        menu = QMenu(self)
+        for m in entries:
+            alias = str(m.get("alias") or "")
+            if not alias:
+                continue
+            marks = []
+            if alias == (loaded if op else start_alias):
+                marks.append("当前" if op else "将部署")
+            text = f"{alias}   · {str(m.get('kv') or '').upper()} · {api.fmt_ctx(m.get('max_context'))}"
+            if marks:
+                text += f"   [{marks[0]}]"
+            act = menu.addAction(text)
+            act.setEnabled(not (op and alias == loaded))
+            act.triggered.connect(lambda _=False, a=alias: self._pick_model(a))
+        menu.exec(self.btn_pick.mapToGlobal(self.btn_pick.rect().bottomLeft()))
+
+    def _pick_model(self, alias):
+        state = ((self.app.status or {}).get("service") or {}).get("state", "stopped")
+        if state in ("ready", "external"):
+            raw_loaded = str(((self.app.status or {}).get("service") or {}).get("model") or "")
+            loaded = self._alias_for_model(raw_loaded) or raw_loaded
+            if alias == loaded:
+                return
+            self.app.toast(f"正在切换到 {alias}，模型加载期间请求会排队等待…", "info", 2600)
+            self.app.control("load", alias)
+        else:
+            draft = copy.deepcopy(self.app.draft or {})
+            draft["start_model"] = alias
+            self.app.draft = copy.deepcopy(draft)
+            self.app.post_draft(draft, on_done=lambda _r: self.app.toast(f"已选择 {alias}，点「启动此模型」即可直接部署", "ok", 2400),
+                                on_fail=lambda m: self.app.toast(f"保存失败：{m}", "error"))
+            self.refresh()
+
     def _on_main_action(self):
         state = ((self.app.status or {}).get("service") or {}).get("state", "stopped")
         if state in ("stopped", "error"):
-            self.app.start_service()
+            self.app.start_service(self._start_alias() or None)
         elif state in ("ready", "external"):
             self.app.stop_service()
         elif state in ("starting", "loading"):
@@ -408,7 +492,9 @@ class DashboardPage(QWidget):
         draft = self.app.draft or {}
         entries = draft.get("models") or []
         entry = entries[self.app.active_idx] if 0 <= self.app.active_idx < len(entries) else (entries[0] if entries else None)
-        alias = svc.get("model") or (entry or {}).get("alias") or "—"
+        start_alias = self._start_alias()
+        raw_model = str(svc.get("model") or "")
+        alias = (self._alias_for_model(raw_model) or raw_model) if raw_model else (start_alias or (entry or {}).get("alias") or "—")
         op = state in ("ready", "external")
         busy = state in ("starting", "loading", "stopping")
 
@@ -422,6 +508,8 @@ class DashboardPage(QWidget):
             self.desc.setText(f"{alias} 已加载，随时可以对话或接入客户端。")
         elif state == "loading":
             self.desc.setText(f"正在把权重搬进显存和内存，已完成 {round(float(pct))}%。" if pct is not None else "正在加载模型权重，请稍候…")
+        elif state in ("stopped", "error") and len(entries) > 1 and start_alias:
+            self.desc.setText(f"已选择 {start_alias}，点「启动此模型」会直接部署它，不会再先加载别的模型。")
         else:
             self.desc.setText(meta["sub"])
         if state == "loading":
@@ -440,7 +528,7 @@ class DashboardPage(QWidget):
         # buttons
         self.btn_main.setEnabled(True)
         if state in ("stopped", "error"):
-            self.btn_main.setText(("  重新启动" if state == "error" else "  启动服务"))
+            self.btn_main.setText("  重新启动" if state == "error" else ("  启动此模型" if len(entries) > 1 else "  启动服务"))
             self.btn_main.setIcon(icons.icon("play", "#ffffff", 15))
             self._set_btn_style(self.btn_main, "primary")
             self.btn_sub.setText("  先跑内存预检")
@@ -461,6 +549,17 @@ class DashboardPage(QWidget):
             self.btn_sub.setText("  重启")
             self.btn_sub.setIcon(icons.icon("refresh", theme.C["text"], 15))
             self.btn_sub.show()
+        # model picker button
+        if len(entries) > 1:
+            self.btn_pick.show()
+            if op:
+                self.btn_pick.setText(f"  切换模型：{alias}")
+                self.btn_pick.setEnabled(True)
+            else:
+                self.btn_pick.setText(f"  将部署：{start_alias}")
+                self.btn_pick.setEnabled(not busy)
+        else:
+            self.btn_pick.hide()
         # facts
         self._api_url = (svc.get("base_url") or "http://127.0.0.1:8080") + "/v1"
         self.fact_api.setText(self._api_url)
@@ -754,6 +853,40 @@ class DashboardPage(QWidget):
                 w.setParent(None)
                 w.deleteLater()
         models = st.get("models") or []
+        state = str(((st.get("service") or {}).get("state") or "stopped"))
+        op = state in ("ready", "external")
+        if not models and not op:
+            # 服务未启动：直接列出已配置的模型，每个都能一键启动（选哪个就部署哪个）
+            draft = self.app.draft or {}
+            entries = draft.get("models") or []
+            if not entries:
+                self.queue_box.addWidget(label("还没有配置模型。到「模型与预设」添加一个模型后，这里可以直接选一个启动。", "muted", wrap=True))
+                return
+            start_alias = self._start_alias()
+            for m in entries[:8]:
+                row = QFrame()
+                row.setObjectName("innerBox")
+                h = HBox(row, (11, 8, 11, 8), 9)
+                h.addWidget(icon_label("cube", tone="accent", size=15))
+                col = VBox(spacing=0)
+                alias = str(m.get("alias") or "model")
+                col.addWidget(label(alias, "factVal"))
+                sub = [f"KV {str(m.get('kv') or '').upper()}", f"上下文 {api.fmt_ctx(m.get('max_context'))}"]
+                if m.get("vision") and m.get("vision") != "off":
+                    sub.append("视觉")
+                col.addWidget(label(" · ".join(sub), "dim"))
+                h.addLayout(col, 1)
+                if alias == start_alias:
+                    h.addWidget(Tag("将部署", "accent"))
+                btn = QPushButton("启动此模型")
+                btn.setObjectName("pillBtn")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setStyleSheet("padding:4px 10px; font-size:11px;")
+                btn.clicked.connect(lambda _=False, a=alias: self.app.start_service(a))
+                h.addWidget(btn)
+                self.queue_box.addWidget(row)
+            self.queue_box.addWidget(label("点某个模型上的「启动此模型」会直接加载它，不会先加载别的模型再切换。", "dim", wrap=True))
+            return
         if not models:
             self.queue_box.addWidget(label("还没有已加载的模型。启动服务后这里会显示模型队列。", "muted", wrap=True))
             return
@@ -775,17 +908,22 @@ class DashboardPage(QWidget):
                 sub.append(f"并发 {b.get('slots')}")
             col.addWidget(label(" · ".join(sub) or "已加载", "dim"))
             h.addLayout(col, 1)
+            raw_st = str(m.get("status") or "").lower()
             if m.get("asleep"):
                 h.addWidget(Tag("休眠中", "info"))
+                acts = [("wake", "唤醒")]
             else:
-                raw_st = str(m.get("status") or "").lower()
                 st_map = {
                     "loaded": ("已加载", "ok"), "unloaded": ("未加载", "plain"), "loading": ("加载中", "warn"),
                     "starting": ("加载中", "warn"), "error": ("错误", "danger"), "asleep": ("休眠中", "info"),
                 }
                 st_txt, st_tone = st_map.get(raw_st, (raw_st or "未知", "plain"))
                 h.addWidget(Tag(st_txt, st_tone))
-            for act, text in (("load", "加载"), ("unload", "卸载"), ("sleep", "休眠"), ("wake", "唤醒")):
+                if raw_st == "loaded":
+                    acts = [("unload", "卸载"), ("sleep", "休眠")]
+                else:
+                    acts = [("load", "切换至此")]
+            for act, text in acts:
                 btn = QPushButton(text)
                 btn.setObjectName("pillBtn")
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)

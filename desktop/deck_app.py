@@ -30,7 +30,7 @@ from ui_kit import HBox, Pill, Tag, Toast, VBox, icon_button, label
 
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "Basalt Deck"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 BASE = Path(sys.executable).resolve().parent if FROZEN else HERE.parent
 RES_DIR = Path(getattr(sys, "_MEIPASS", "")) if FROZEN and getattr(sys, "_MEIPASS", "") else BASE
 DATA_DIR = BASE / "data"
@@ -624,16 +624,25 @@ class MainWindow(QMainWindow):
     def is_operational(self):
         return ((self.status or {}).get("service") or {}).get("state") in ("ready", "external")
 
-    def start_service(self):
+    def start_service(self, model=None):
         if not self.backend_ready:
             self.toast("本地后端还没连接上，稍等一下…", "warn")
             return
-        self.toast("正在启动 Basalt 服务…", "info", 2000)
+        draft = copy.deepcopy(self.draft or {})
+        if model:
+            draft["start_model"] = model
+            self.draft = copy.deepcopy(draft)
+        self.toast(f"正在启动 Basalt 服务（{model}）…" if model else "正在启动 Basalt 服务…", "info", 2000)
+        payload = {"draft": draft}
+        if model:
+            payload["model"] = model
 
         def done(res):
             if not res.get("ok"):
                 self.toast(res.get("message") or "启动失败", "error", 4500)
-        api.run_async(lambda: api.http_json("POST", "/api/service/start", {"draft": self.draft}, timeout=30), done,
+            elif res.get("message"):
+                self.toast(res.get("message"), "ok", 2400)
+        api.run_async(lambda: api.http_json("POST", "/api/service/start", payload, timeout=30), done,
                       lambda m: self.toast(f"启动失败：{m}", "error"))
 
     def stop_service(self):
@@ -642,15 +651,18 @@ class MainWindow(QMainWindow):
         api.run_async(lambda: api.http_json("POST", "/api/service/stop", {}, timeout=30), done,
                       lambda m: self.toast(f"停止失败：{m}", "error"))
 
-    def restart_service(self):
+    def restart_service(self, model=None):
         if not self.is_operational():
             return
         self.toast("正在重启服务…", "info", 2000)
+        payload = {"draft": self.draft}
+        if model:
+            payload["model"] = model
 
         def done(res):
             if not res.get("ok"):
                 self.toast(res.get("message") or "重启失败", "error", 4500)
-        api.run_async(lambda: api.http_json("POST", "/api/service/restart", {"draft": self.draft}, timeout=40), done,
+        api.run_async(lambda: api.http_json("POST", "/api/service/restart", payload, timeout=40), done,
                       lambda m: self.toast(f"重启失败：{m}", "error"))
 
     def control(self, action, model):

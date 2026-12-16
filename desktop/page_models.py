@@ -43,7 +43,7 @@ class ModelsPage(QWidget):
         refresh.clicked.connect(self.app.refresh_catalog)
         head.addWidget(refresh)
         left.body.addLayout(head)
-        left.body.addWidget(label("选中一个模型作为当前运行模型，右侧调整它的参数。", "cardSub", wrap=True))
+        left.body.addWidget(label("选中一个模型作为「当前模型」：点「启动服务」时会直接部署它，右侧可调整它的参数。", "cardSub", wrap=True))
         self.model_box = VBox(spacing=8)
         left.body.addLayout(self.model_box)
         left.body.addStretch(1)
@@ -162,13 +162,21 @@ class ModelsPage(QWidget):
         root.addStretch(1)
 
     # ------------------------------------------------------------------ helpers
+    def _active_idx(self):
+        draft = self.app.draft or {}
+        models = draft.get("models") or []
+        want = str(draft.get("start_model") or "")
+        for i, m in enumerate(models):
+            if str(m.get("alias") or "") == want:
+                return i
+        return max(0, min(self.app.active_idx, len(models) - 1))
+
     def _entry(self):
         draft = self.app.draft or {}
         models = draft.get("models") or []
         if not models:
             return None
-        idx = max(0, min(self.app.active_idx, len(models) - 1))
-        return models[idx]
+        return models[self._active_idx()]
 
     def _profile(self, entry):
         if not entry:
@@ -198,12 +206,13 @@ class ModelsPage(QWidget):
                 w.deleteLater()
         draft = self.app.draft or {}
         models = draft.get("models") or []
+        cur_idx = self._active_idx()
         if not models:
             self.model_box.addWidget(label("还没有配置模型。去「设置」里检查模型目录，或点右上角重新扫描。", "muted", wrap=True))
         for i, m in enumerate(models):
             row = QFrame()
             row.setObjectName("innerBox")
-            active = i == self.app.active_idx
+            active = i == cur_idx
             if active:
                 row.setStyleSheet(f"QFrame#innerBox {{ background:{rgba(theme.C['accent_soft'], theme.C['accent_soft_a'])}; border:1px solid {rgba(theme.C['accent'], 0.45)}; border-radius:12px; }}")
             h = HBox(row, (12, 10, 12, 10), 10)
@@ -282,6 +291,15 @@ class ModelsPage(QWidget):
     def _select(self, idx):
         self.app.active_idx = idx
         self.app.save_ui_state()
+        draft = copy.deepcopy(self.app.draft or {})
+        models = draft.get("models") or []
+        if 0 <= idx < len(models):
+            alias = str(models[idx].get("alias") or "")
+            if alias and draft.get("start_model") != alias:
+                draft["start_model"] = alias
+                self.app.draft = copy.deepcopy(draft)
+                self.app.post_draft(draft, on_done=lambda _r: None,
+                                    on_fail=lambda m: self.app.toast(f"保存失败：{m}", "error"))
         self.rebuild()
         self.app.on_draft_changed()
 
@@ -419,7 +437,7 @@ class ModelsPage(QWidget):
     def refresh(self):
         # rebuild rows only when alias/status changed; lightweight: rebuild list statuses in place is complex,
         # so rebuild when draft/boot identity changes.
-        sig = (id(self.app.draft), self.app.active_idx, tuple(
+        sig = (id(self.app.draft), self.app.active_idx, str((self.app.draft or {}).get("start_model") or ""), tuple(
             (m.get("alias"), self.app.model_status(m.get("alias")).get("raw")) for m in (self.app.draft or {}).get("models") or []
         ))
         if sig != getattr(self, "_sig", None):

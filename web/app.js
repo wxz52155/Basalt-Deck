@@ -326,7 +326,13 @@ function setTheme(theme, persist = true) {
 function applyBootstrap(res, opts = {}) {
   const keepDraft = opts.keepDraft && S.draft;
   S.boot = res;
-  if (!keepDraft) { S.draft = clone(res.draft); S.activeModelIdx = Math.min(S.activeModelIdx || 0, Math.max(0, S.draft.models.length - 1)); }
+  if (!keepDraft) {
+    S.draft = clone(res.draft);
+    const entries = S.draft.models || [];
+    const si = entries.findIndex(m => m.alias === S.draft.start_model);
+    S.activeModelIdx = si >= 0 ? si : Math.min(S.activeModelIdx || 0, Math.max(0, entries.length - 1));
+    S.modelsExpanded = { [S.activeModelIdx]: true };
+  }
   S.preflight = res.preflight || null;
   if (!S.draftDirty) S.saveState = 'idle';
   if (!S.settingsDirty) S.settingsForm = clone(res.settings);
@@ -415,6 +421,29 @@ function primaryGpu() { return gpuList()[0] || { name: 'GPU', mem_used_mib: 0, m
 function liveMetrics() { return (S.status && S.status.live) || {}; }
 function serverModels() { return (S.status && S.status.models) || []; }
 function activeEntry() { return (S.draft && S.draft.models && S.draft.models[S.activeModelIdx]) || null; }
+function startModelAlias() {
+  const entries = (S.draft && S.draft.models) || [];
+  if (!entries.length) return '';
+  const want = String((S.draft && S.draft.start_model) || '');
+  const hit = entries.find(m => m.alias === want);
+  return hit ? hit.alias : entries[0].alias;
+}
+function entryByServerId(id) {
+  const entries = (S.draft && S.draft.models) || [];
+  const low = String(id || '').toLowerCase();
+  if (!low) return null;
+  let hit = entries.find(m => String(m.alias || '').toLowerCase() === low);
+  if (hit) return hit;
+  hit = entries.find(m => baseName(m.model).replace(/\.basalt$/i, '').toLowerCase() === low);
+  if (hit) return hit;
+  hit = entries.find(m => String(m.alias || '') && low.includes(String(m.alias).toLowerCase()));
+  return hit || null;
+}
+function loadedModelAlias() {
+  const cur = String((S.status && S.status.service && S.status.service.model) || '');
+  const hit = entryByServerId(cur);
+  return hit ? hit.alias : startModelAlias();
+}
 function entryByAlias(alias) { return (S.draft && S.draft.models || []).find(m => m.alias === alias) || null; }
 function entryProfile(entry) {
   if (!entry) return { family: 'Basalt', kv: ['fp16', 'int8', 'nvfp4'], kv_default: 'fp16', ple: false, drafter: false, context_max: 1048576, vision: true };
@@ -439,7 +468,15 @@ function modelStatus(alias) {
     const loaded = serverModels().filter(x => x.status === 'loaded' || x.asleep);
     if (loaded.length === 1 && (S.draft.models || []).length === 1) m = loaded[0];
   }
-  if (!m) return { text: '未加载', tone: '', raw: 'unloaded' };
+  if (!m) {
+    // 外部服务或别名不一致时：用模型文件名/别名把已加载模型对回草稿条目
+    const svcModel = String(st.service.model || '');
+    if (svcModel) {
+      const hit = entryByServerId(svcModel);
+      if (hit && hit.alias === alias) return { text: '已加载', tone: 'ok', raw: 'loaded' };
+    }
+    return { text: '未加载', tone: '', raw: 'unloaded' };
+  }
   if (m.asleep) return { text: '休眠中', tone: 'info', raw: 'asleep' };
   if (m.status === 'loaded') return { text: '已加载', tone: 'ok', raw: 'loaded' };
   if (m.status === 'failed') return { text: '失败', tone: 'danger', raw: 'failed' };
@@ -741,7 +778,7 @@ function renderChecklist() {
     <div class="checklist-steps">
       ${step(hasEngine, 1, hasEngine ? `引擎 ${S.boot.install.version} 已就绪` : '检测引擎')}
       <span class="cl-arrow">${icon('chevron-right', 'ic-sm')}</span>
-      ${step(hasModel, 2, hasModel ? `模型 ${S.draft.models[0].alias} 已选好` : '选择模型')}
+      ${step(hasModel, 2, hasModel ? `模型 ${startModelAlias()} 已选好` : '选择模型')}
       <span class="cl-arrow">${icon('chevron-right', 'ic-sm')}</span>
       ${step(pf && pf.ok, 3, pf ? (pf.ok ? '内存预检通过' : '预检需要调整') : '跑一次内存预检')}
       <span class="cl-arrow">${icon('chevron-right', 'ic-sm')}</span>
@@ -849,24 +886,31 @@ function renderHero() {
   const state = svc.state || 'stopped';
   const sm = STATE_META[state] || STATE_META.stopped;
   const entry = activeEntry();
+  const entries = (S.draft && S.draft.models) || [];
+  const startAlias = startModelAlias();
+  const loadedAlias = loadedModelAlias();
+  const many = entries.length > 1;
   const alias = svc.model || (entry && entry.alias) || '—';
   const pct = svc.percent != null ? clamp(Number(svc.percent), 0, 100) : null;
   const gpu = primaryGpu();
   let desc = sm.sub;
   if (state === 'ready' || state === 'external') desc = `${alias} 已加载，随时可以对话或接入客户端。`;
   if (state === 'loading') desc = pct != null ? `正在把权重搬进显存和内存，已完成 ${Math.round(pct)}%。` : '正在加载模型权重，请稍候…';
+  if ((state === 'stopped' || state === 'error') && many && startAlias) desc = `已选择 ${startAlias}，点「启动此模型」会直接部署它，不会再先加载别的模型。`;
   const iconName = sm.icon;
   const tone = sm.tone;
   const isExternal = state === 'external';
   let actions = '';
   if (state === 'stopped' || state === 'error') {
-    actions = `<button class="btn btn-primary btn-lg" data-action="start-service">${icon('play')}${state === 'error' ? '重新启动' : '启动服务'}</button>
+    const pickBtn = many ? `<button class="btn btn-outline btn-lg" data-action="pick-start-model" title="选择要部署的模型">${icon('cube')}${esc(startAlias)} · 更换</button>` : '';
+    actions = `${pickBtn}<button class="btn btn-primary btn-lg" data-action="start-service">${icon('play')}${state === 'error' ? '重新启动' : (many ? '启动此模型' : '启动服务')}</button>
       <button class="btn btn-outline btn-lg" data-action="goto-preflight">${icon('gauge')}先跑内存预检</button>`;
   } else if (state === 'starting' || state === 'loading' || state === 'stopping') {
     actions = `<button class="btn btn-primary btn-lg" disabled><span class="spin"></span>${state === 'stopping' ? '正在停止' : state === 'loading' ? '模型加载中' : '正在启动'}</button>
       <button class="btn btn-outline btn-lg" data-action="open-logs">${icon('terminal')}查看加载日志</button>`;
   } else {
-    actions = `<button class="btn btn-danger btn-lg" data-action="stop-service">${icon('stop')}停止服务</button>
+    const pickBtn = many ? `<button class="btn btn-outline btn-lg" data-action="pick-start-model" title="切换模型">${icon('cube')}切换模型 · ${esc(loadedAlias)}</button>` : '';
+    actions = `${pickBtn}<button class="btn btn-danger btn-lg" data-action="stop-service">${icon('stop')}停止服务</button>
       <button class="btn btn-outline btn-lg" data-action="restart-service">${icon('refresh')}重启</button>
       <button class="btn btn-outline btn-lg" data-action="open-console">${icon('external')}官方看板</button>
       <button class="btn btn-ghost btn-lg" data-action="goto-chat">${icon('chat')}去对话</button>`;
@@ -943,30 +987,32 @@ function queueHTML() {
   const entries = (S.draft && S.draft.models) || [];
   if (!entries.length) return `<div class="queue-empty">${icon('cube')}<br>还没有配置模型，去模型库挑一个吧。<div><button class="btn btn-soft btn-sm" data-action="goto-models">${icon('plus')}添加模型</button></div></div>`;
   const op = isOperational();
+  const startAlias = startModelAlias();
   const rows = entries.map((m, idx) => {
     const ms = modelStatus(m.alias);
     const scan = (S.boot.models || []).find(x => normPath(x.path) === normPath(m.model));
     const name = prettyModelName(scan ? scan.name : baseName(m.model).replace(/\.basalt$/i, ''));
+    const isStart = m.alias === startAlias;
     let actions = '';
     if (op) {
       if (ms.raw === 'asleep') actions += `<button class="btn btn-xs btn-soft" data-action="control-wake" data-model="${esc(m.alias)}">${icon('sun')}唤醒</button>`;
       else if (ms.raw === 'loaded') actions += `<button class="btn btn-xs" data-action="control-unload" data-model="${esc(m.alias)}">${icon('square')}卸载</button>`;
-      else actions += `<button class="btn btn-xs btn-soft" data-action="control-load" data-model="${esc(m.alias)}">${icon('play')}加载</button>`;
+      else actions += `<button class="btn btn-xs btn-soft" data-action="control-load" data-model="${esc(m.alias)}">${icon('play')}切换至此</button>`;
       if (ms.raw === 'loaded') actions += `<button class="btn btn-xs btn-ghost" data-action="goto-chat" data-model="${esc(m.alias)}">${icon('chat')}对话</button>`;
     } else if (!isBusyState()) {
-      actions += `<button class="btn btn-xs btn-soft" data-action="start-service">${icon('play')}启动</button>`;
+      actions += `<button class="btn btn-xs ${isStart ? 'btn-primary' : 'btn-soft'}" data-action="start-service" data-model="${esc(m.alias)}">${icon('play')}${entries.length > 1 ? '启动此模型' : '启动'}</button>`;
     }
     return `<div class="queue-row">
       <div class="q-ic">${icon('cube')}</div>
       <div class="q-main">
-        <div class="q-name"><span class="ellipsis">${esc(name)}</span>${entries.length > 1 ? `<span class="chip" style="height:20px;font-size:10.5px">${esc(m.alias)}</span>` : ''}</div>
+        <div class="q-name"><span class="ellipsis">${esc(name)}</span>${entries.length > 1 ? `<span class="chip" style="height:20px;font-size:10.5px">${esc(m.alias)}</span>` : ''}${!op && isStart && entries.length > 1 ? `<span class="chip accent" style="height:20px;font-size:10.5px">${icon('check', 'ic-sm')}将部署</span>` : ''}</div>
         <div class="q-meta"><span class="chip"><b>${esc(String(m.kv).toUpperCase())}</b> KV</span><span class="chip">${fmtCtx(m.max_context)} 上下文</span><span class="chip">${m.vision === 'off' ? '纯文本' : m.vision === 'dynamic' ? '动态视觉' : '视觉 ' + m.vision}</span><span class="chip">并发 ${m.max_running}</span></div>
       </div>
       <div class="q-actions"><span class="pill ${ms.tone}"><span class="dot"></span>${ms.text}</span>${actions}</div>
     </div>`;
   }).join('');
   return `<div class="queue-list">${rows}</div>
-    ${entries.length > 1 ? `<div class="mem-note">${icon('layers')}<span>已配置 ${entries.length} 个模型：请求哪个别名，Basalt 0.8 路由器就会自动换入对应模型。</span></div>` : ''}`;
+    ${entries.length > 1 ? `<div class="mem-note">${icon('layers')}<span>启动前点某个模型上的「启动此模型」，就会直接部署它；服务运行中也可以点「切换至此」换模型（请求会自动排队等待）。</span></div>` : ''}`;
 }
 
 function quickActionsHTML() {
@@ -1122,6 +1168,7 @@ function renderModelCard(m, idx, expanded) {
   const scan = scanForEntry(m);
   const name = prettyModelName(scan ? scan.name : baseName(m.model).replace(/\.basalt$/i, ''));
   const ms = modelStatus(m.alias);
+  const isStart = (S.draft && S.draft.start_model) === m.alias;
   const kvOpts = Array.from(new Set([...(prof.kv || ['fp16', 'int8', 'nvfp4']), m.kv].filter(Boolean)));
   const maxCtx = Math.max(Number(prof.context_max || 1048576), Number(m.max_context || 0));
   const sliderMax = Math.min(maxCtx, 1048576);
@@ -1147,7 +1194,7 @@ function renderModelCard(m, idx, expanded) {
         <div class="mc-name">${esc(name)}</div>
         <div class="mc-sub"><code>${esc(m.alias)}</code><span class="ellipsis">· ${esc(m.model)}</span></div>
       </div>
-      <div class="mc-chips"><span class="chip accent">${esc(String(m.kv).toUpperCase())}</span><span class="chip">${fmtCtx(m.max_context)}</span><span class="chip">${m.vision === 'off' ? '纯文本' : '视觉'}</span></div>
+      <div class="mc-chips">${isStart ? `<span class="chip ok" title="点「启动服务」时会直接部署这个模型">${icon('play', 'ic-sm')}默认部署</span>` : ''}<span class="chip accent">${esc(String(m.kv).toUpperCase())}</span><span class="chip">${fmtCtx(m.max_context)}</span><span class="chip">${m.vision === 'off' ? '纯文本' : '视觉'}</span></div>
       <span class="pill ${ms.tone}"><span class="dot"></span>${ms.text}</span>
       <button class="icon-btn danger" data-action="remove-model" data-idx="${idx}" title="从配置移除" style="width:32px;height:32px;border:0;background:transparent">${icon('trash', 'ic-sm')}</button>
       <span class="chev">${icon('chevron-down')}</span>
@@ -2530,19 +2577,69 @@ function navigate(view) {
 /* ============================================================================
    Service actions
    ============================================================================ */
-async function startService() {
+async function startService(model) {
   if (isBusyState()) return;
   const state = serviceState();
   if (state === 'ready' || state === 'external') return;
+  const alias = model || startModelAlias();
+  if (alias && S.draft) S.draft.start_model = alias;
+  const body = {};
+  if (S.draft) body.draft = S.draft;
+  if (alias) body.model = alias;
   try {
-    const res = await api('/api/service/start', { method: 'POST', body: {} });
+    const res = await api('/api/service/start', { method: 'POST', body });
     S.logs = []; S.logsRunId = null; S.logsSeq = 0;
-    toast(res.message || '启动指令已发出，正在加载模型…', 'ok', '正在启动 Basalt');
+    toast(res.message || `启动指令已发出，正在加载 ${alias || '模型'}…`, 'ok', '正在启动 Basalt');
     await loadStatus();
   } catch (e) {
     const d = e.data || {};
     if (d.external) { toast(d.message || '已有 Basalt 服务在运行，已切换为外部监控', 'warn'); await loadStatus(); }
     else { toast(e.message || '启动失败', 'error'); if (S.view === 'logs') { enterLogs(true).then(() => renderLogs()); } }
+  }
+}
+function openModelPicker() {
+  const entries = (S.draft && S.draft.models) || [];
+  const op = isOperational();
+  const cur = op ? loadedModelAlias() : startModelAlias();
+  const body = entries.length ? `<div class="mp-list">${entries.map((m) => {
+    const scan = (S.boot.models || []).find(x => normPath(x.path) === normPath(m.model));
+    const name = prettyModelName(scan ? scan.name : baseName(m.model).replace(/\.basalt$/i, ''));
+    const isCur = m.alias === cur;
+    const ms = modelStatus(m.alias);
+    const pill = op
+      ? `<span class="pill ${ms.tone}"><span class="dot"></span>${ms.text}</span>`
+      : `<span class="pill ${isCur ? 'accent' : ''}"><span class="dot"></span>${isCur ? '将部署' : '待部署'}</span>`;
+    return `<button class="mp-item ${isCur ? 'active' : ''}" data-action="pick-model" data-alias="${esc(m.alias)}">
+      <span class="mp-ic">${icon('cube')}</span>
+      <span class="mp-main"><span class="mp-name">${esc(m.alias)} <em class="dim">${esc(name)}</em></span>
+      <span class="mp-meta"><span class="chip">${esc(String(m.kv).toUpperCase())} KV</span><span class="chip">${fmtCtx(m.max_context)} 上下文</span><span class="chip">${m.vision === 'off' ? '纯文本' : m.vision === 'dynamic' ? '动态视觉' : '视觉'}</span></span></span>
+      ${pill}
+      <span class="btn btn-xs ${isCur ? 'btn-ghost' : 'btn-soft'}">${isCur ? (op ? '当前' : '已选') : (op ? '切换至此' : '选它')}</span>
+    </button>`;
+  }).join('')}</div>` : `<div class="empty-card">${icon('cube')}<b>还没有配置模型</b>先到「模型与预设」添加一个模型</div>`;
+  openModal({
+    title: op ? '切换模型' : '选择要部署的模型',
+    subtitle: op ? '切换会卸载当前模型并加载所选模型，期间请求会自动排队等待。' : '选好后点「启动此模型」，Deck 会直接加载它，不会先加载别的模型再切换。',
+    wide: true, body,
+    footer: `<button class="btn btn-ghost" data-action="close-modal">关闭</button>`,
+  });
+}
+async function pickModel(alias) {
+  if (!alias) return;
+  closeModal();
+  if (isOperational()) {
+    if (alias === loadedModelAlias()) { toast(`当前已经是 ${alias}`, 'info'); return; }
+    toast(`正在切换到 ${alias}，模型加载期间请求会排队等待…`, 'info', '切换模型');
+    await controlAction('load', alias);
+  } else {
+    if (S.draft) {
+      S.draft.start_model = alias;
+      const idx = (S.draft.models || []).findIndex(m => m.alias === alias);
+      if (idx >= 0) { S.activeModelIdx = idx; S.modelsExpanded = { [idx]: true }; }
+      markDraftDirty();
+    }
+    renderCurrentView();
+    toast(`已选择 ${alias}，点「启动此模型」即可直接部署`, 'ok');
   }
 }
 async function stopService(forceExternal = false) {
@@ -2745,7 +2842,9 @@ document.addEventListener('click', async (e) => {
         else if (st === 'stopped' || st === 'error') startService();
         break;
       }
-      case 'start-service': startService(); break;
+      case 'start-service': startService(el.dataset.model || undefined); break;
+      case 'pick-start-model': openModelPicker(); break;
+      case 'pick-model': pickModel(el.dataset.alias); break;
       case 'stop-service': stopService(false); break;
       case 'restart-service': restartService(); break;
       case 'confirm-stop-external': closeModal(); stopService(true); break;
@@ -2783,6 +2882,11 @@ document.addEventListener('click', async (e) => {
         if (e.target.closest('[data-action="remove-model"]')) break;
         S.modelsExpanded[idx] = !S.modelsExpanded[idx];
         S.activeModelIdx = idx;
+        const picked = S.draft.models[idx];
+        if (picked && S.draft.start_model !== picked.alias) {
+          S.draft.start_model = picked.alias;
+          markDraftDirty();
+        }
         renderModels();
         break;
       }
@@ -2791,6 +2895,9 @@ document.addEventListener('click', async (e) => {
         const removed = S.draft.models.splice(idx, 1)[0];
         S.modelsExpanded = { 0: true };
         S.activeModelIdx = 0;
+        if (removed && S.draft.start_model === removed.alias) {
+          S.draft.start_model = S.draft.models[0] ? S.draft.models[0].alias : '';
+        }
         markDraftDirty();
         renderModels();
         if (removed) toast(`已从运行配置移除 ${removed.alias}（模型文件仍在磁盘上）`, 'info');
@@ -2808,6 +2915,7 @@ document.addEventListener('click', async (e) => {
         const newIdx = S.draft.models.length - 1;
         S.modelsExpanded = { [newIdx]: true };
         S.activeModelIdx = newIdx;
+        S.draft.start_model = entry.alias;
         markDraftDirty();
         renderModels();
         toast(`已加入 ${entry.alias}，默认 32K 上下文；可在卡片里换预设或先做内存预检`, 'ok');

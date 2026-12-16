@@ -218,14 +218,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error_json(str(e), 400)
             if path == "/api/service/start":
                 draft = body.get("draft") if isinstance(body, dict) else None
-                res = CORE.start_service(draft if isinstance(draft, dict) else None)
+                model = body.get("model") if isinstance(body, dict) else None
+                res = CORE.start_service(draft if isinstance(draft, dict) else None, model=model)
                 return self.send_json(res, 200 if res.get("ok") else 409)
             if path == "/api/service/stop":
                 res = CORE.stop_service(force_external=bool(body.get("force_external")))
                 return self.send_json(res, 200 if res.get("ok") else 409)
             if path == "/api/service/restart":
                 draft = body.get("draft") if isinstance(body, dict) else None
-                res = CORE.restart_service(draft if isinstance(draft, dict) else None)
+                model = body.get("model") if isinstance(body, dict) else None
+                res = CORE.restart_service(draft if isinstance(draft, dict) else None, model=model)
                 return self.send_json(res, 200 if res.get("ok") else 409)
             if path == "/api/control":
                 res = CORE.control(body.get("action"), body.get("model"))
