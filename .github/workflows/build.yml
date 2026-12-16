@@ -52,6 +52,19 @@ jobs:
           path: build.log
           if-no-files-found: ignore
 
+      - name: Publish build log to ci-log branch (on failure)
+        if: failure()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path build.log)) { Write-Host "no build.log"; exit 0 }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ci-log
+          Copy-Item build.log ci-build.log -Force
+          git add -f ci-build.log
+          git commit -m "ci: build log for ${{ github.sha }}" --no-verify
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-log
+
       - name: Package artifacts
         shell: pwsh
         run: |
