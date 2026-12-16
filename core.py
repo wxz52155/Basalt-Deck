@@ -27,7 +27,7 @@ from pathlib import Path
 
 APP_NAME = "Basalt Deck"
 APP_ID = "basalt-deck"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 REPO_APP = "wxz52155/Basalt-Deck"
 REPO_ENGINE = "jesdga95/basalt"
 GITHUB_API = "https://api.github.com"
@@ -45,7 +45,93 @@ IS_WIN = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 CREATE_NEW_PROCESS_GROUP = 0x00000200 if IS_WIN else 0
 BASALT_HEADER = struct.Struct("<8sIIQBB6s32s")
+BASALT_ENTRY = struct.Struct("<64sQQ32sB15s")
 BASALT_MAGIC = b"BASALTMF"
+
+# 按架构的模型能力表（来自 Basalt 0.8 的 data/flags.toml 与 docs/models）：
+#   - 只有带 n-gram 表的架构接受 --ple-io（其它模型传了会报 unknown argument: --ple-io）
+#   - 只有 qwen4exp 接受 --drafter NAME；--spec 见 SPEC_ARCHS
+#   - 每个架构接受的 --kv 值不同（第一个为默认）；模型自己会拒绝别的值
+PLE_ARCHS = ("qwen4exp", "deepseek41", "hy4flash")
+DRAFTER_ARCHS = ("qwen4exp",)
+SPEC_ARCHS = ("qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "inkling2", "ernie55", "gemma4", "glm5next")
+KV_BY_ARCH = {
+    "qwen4exp": (["fp16", "int8", "nvfp4", "k8v4", "k8v5"], "nvfp4"),
+    "qwen35": (["fp16", "int8", "nvfp4", "k8v5"], "int8"),
+    "qwen35moe": (["fp16", "int8", "nvfp4", "k8v4", "k8v5"], "int8"),
+    "deepseek41": (["fp8", "fp16"], "fp8"),
+    "hy4flash": (["fp16", "fp8", "f32"], "fp16"),
+    "inkling2": (["fp16", "fp8", "int8", "nvfp4"], "int8"),
+    "ernie55": (["fp8", "fp16"], "fp8"),
+    "gemma4": (["fp16", "fp8"], "fp16"),
+}
+_MODEL_CAPS_CACHE = {}
+
+
+def read_model_caps(path):
+    """从 .basalt 文件头 + meta 段读取模型的真实能力（不需要启动引擎）：
+
+        arch      架构名（gemma4 / qwen4exp / deepseek41 / ...）
+        vision    模型包里是否有视觉投影器（meta.vision 且带 vision/ 段）
+        ple       是否有 n-gram 表（支持 --ple-io）
+        drafter   是否支持 --drafter
+        spec      是否支持 --spec
+        kv / kv_default   该架构接受的 --kv 取值
+
+    结果按 (路径, mtime, 大小) 缓存；文件不存在或读不了返回 None。
+    """
+    try:
+        p = Path(path)
+        st = p.stat()
+    except Exception:
+        return None
+    key = (os.path.normcase(str(p)), st.st_mtime_ns, st.st_size)
+    if key in _MODEL_CAPS_CACHE:
+        return _MODEL_CAPS_CACHE[key]
+    caps = None
+    try:
+        with open(p, "rb") as fh:
+            head = fh.read(64 << 10)
+            if len(head) >= BASALT_HEADER.size:
+                magic, version, n_sections, _fb, _part, _extra, _z, _pack = BASALT_HEADER.unpack_from(head, 0)
+                max_sections = ((64 << 10) - BASALT_HEADER.size) // BASALT_ENTRY.size
+                if magic == BASALT_MAGIC and version in (2, 3) and 0 < n_sections <= max_sections:
+                    sections = {}
+                    for i in range(n_sections):
+                        raw_name, off, size, _sha, _pt, _z2 = BASALT_ENTRY.unpack_from(
+                            head, BASALT_HEADER.size + i * BASALT_ENTRY.size)
+                        sections[raw_name.split(b"\0", 1)[0].decode("utf-8", "replace")] = (off, size)
+                    meta = {}
+                    if "meta" in sections:
+                        off, size = sections["meta"]
+                        # meta 段带 tensors 列表，实测 11~12 MB；给 32 MB 上限足够且不至于读爆内存
+                        if 0 < size <= (32 << 20):
+                            fh.seek(off)
+                            try:
+                                meta = json.loads(fh.read(size).decode("utf-8", "replace"))
+                            except Exception:
+                                meta = {}
+                    gguf_kv = meta.get("gguf_kv") if isinstance(meta.get("gguf_kv"), dict) else {}
+                    arch = str(meta.get("arch") or gguf_kv.get("general.architecture") or "").strip().lower()
+                    has_vis_section = "vision/mmproj" in sections or any(n.startswith("vision/") for n in sections)
+                    vision = bool(meta.get("vision")) or has_vis_section
+                    ple = arch in PLE_ARCHS or any(".ple." in str(k).lower() for k in gguf_kv.keys())
+                    kv_entry = KV_BY_ARCH.get(arch)
+                    caps = {
+                        "arch": arch or "unknown",
+                        "known": bool(arch),
+                        "vision": bool(vision),
+                        "ple": bool(ple),
+                        "drafter": arch in DRAFTER_ARCHS,
+                        "spec": (arch in SPEC_ARCHS) if arch else True,
+                        "kv": list(kv_entry[0]) if kv_entry else None,
+                        "kv_default": kv_entry[1] if kv_entry else None,
+                        "sections": sorted(sections.keys()),
+                    }
+    except Exception:
+        caps = None
+    _MODEL_CAPS_CACHE[key] = caps
+    return caps
 
 PRESETS = [
     {
@@ -914,6 +1000,17 @@ class DeckCore:
                 note = "文件过短，无法读取文件头"
         except Exception as e:
             note = f"读取失败：{e}"
+        # 按模型文件真实能力修正画像：比如 Gemma-4-12B 的包是纯文本（没有 vision/mmproj），
+        # 而 Gemma 4 没有 n-gram 表（不能传 --ple-io），这些不能只靠文件名猜。
+        caps = read_model_caps(f) if selectable else None
+        if caps and caps.get("known"):
+            prof = dict(prof)
+            prof["vision"] = bool(caps.get("vision"))
+            prof["ple"] = bool(caps.get("ple"))
+            prof["drafter"] = bool(caps.get("drafter"))
+            if caps.get("kv"):
+                prof["kv"] = list(caps["kv"])
+                prof["kv_default"] = caps.get("kv_default") or caps["kv"][0]
         return {
             "path": str(f),
             "dir": str(f.parent),
@@ -932,6 +1029,7 @@ class DeckCore:
             "selectable": selectable,
             "note": note,
             "profile": prof,
+            "caps": ({k: v for k, v in caps.items() if k != "sections"} if caps else None),
         }
 
     def refresh_catalog(self, save=True):
@@ -999,6 +1097,12 @@ class DeckCore:
             raw = self._default_draft()
             write_json(self.draft_path, raw)
         self.draft = self.normalize_draft(raw)
+        # 规范化可能修正了旧草稿里模型不支持的参数（例如纯文本 Gemma 的 vision、无 n-gram 表的 ple-io），写回磁盘
+        try:
+            if self.draft != raw:
+                write_json(self.draft_path, self.draft)
+        except Exception:
+            pass
 
     def _as_int(self, v, default=0, lo=None, hi=None):
         try:
@@ -1084,6 +1188,20 @@ class DeckCore:
                 entry["gpu_mode"] = ""
             if entry["spec"] and not re.match(r"^\d+$", entry["spec"]):
                 entry["spec"] = ""
+            # 按模型文件真实能力兜底：不支持的参数直接去掉，避免启动时 "did not start: unknown argument"
+            caps = read_model_caps(path)
+            if caps and caps.get("known"):
+                if not caps.get("ple"):
+                    entry["ple_io"] = ""
+                if not caps.get("vision"):
+                    entry["vision"] = "off"
+                if not caps.get("drafter"):
+                    entry["drafter"] = ""
+                if not caps.get("spec", True):
+                    entry["spec"] = ""
+                allowed_kv = caps.get("kv") or []
+                if allowed_kv and str(entry["kv"]).lower() not in allowed_kv:
+                    entry["kv"] = caps.get("kv_default") or allowed_kv[0]
             models.append(entry)
 
         eng_in = raw.get("engine") if isinstance(raw.get("engine"), dict) else {}

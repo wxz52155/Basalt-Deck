@@ -30,7 +30,7 @@ from ui_kit import HBox, Pill, Tag, Toast, VBox, icon_button, label
 
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "Basalt Deck"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 BASE = Path(sys.executable).resolve().parent if FROZEN else HERE.parent
 RES_DIR = Path(getattr(sys, "_MEIPASS", "")) if FROZEN and getattr(sys, "_MEIPASS", "") else BASE
 DATA_DIR = BASE / "data"

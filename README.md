@@ -46,6 +46,7 @@ Basalt 0.8 在部分机器上会出现解码掉速，多因**显存预留不足�
 
 ### 3. 内存预检与模型管理
 - 基于 Basalt 0.8 `--gpu-plan` 的真实规划：显存/内存每一 GB 的去向（权重、KV、专家、运行时、空闲）一目了然。
+- **按模型真实能力生成配置**：直接读取 `.basalt` 文件头与 `meta` 段，自动识别架构、是否有视觉投影器（`vision/mmproj`）、是否有 n-gram 表（`--ple-io`）、支持的 `--kv` 与 drafter，只给模型传它支持的参数——例如纯文本的 Gemma-4-12B 不会传 `--vision`，Gemma 4 全系不会传 `--ple-io`，不会出现 `did not start: unknown argument` 或 `no vision projector`。
 - 模型库扫描 `.basalt` 模型包，支持多模型配置、别名、KV 量化、上下文长度、视觉、MTP 草稿加速等。
 - 单卡 / 多卡驻留策略、局域网监听 + API Key 保护。
 

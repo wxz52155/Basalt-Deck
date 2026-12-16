@@ -13,9 +13,9 @@ from ui_kit import Card, HBox, Tag, VBox, icon_label, label
 
 FALLBACK_KV = ["nvfp4", "int8", "fp16", "k8v4", "k8v5"]
 KV_LABELS = {"fp16": "FP16（最占显存）", "int8": "INT8（均衡）", "nvfp4": "NVFP4（最省显存）", "k8v4": "K8V4（实验）", "k8v5": "K8V5（实验）"}
-VISION_LABELS = {"off": "关闭", "on": "开启", "dynamic": "按需（dynamic）"}
+VISION_LABELS = {"off": "关闭（纯文本）", "dynamic": "按需（dynamic）", "cpu": "CPU（慢，不占显存）"}
 POOL_LABELS = {"on": "弹性增长（推荐）", "full": "整段预占", "off": "关闭"}
-PLE_LABELS = {"direct": "直接映射（direct）", "ram": "先放内存（ram）", "disk": "放磁盘（disk）"}
+PLE_LABELS = {"direct": "按需读 SSD（direct）", "ram": "锁进内存（ram）"}
 
 
 class ModelsPage(QWidget):
@@ -315,10 +315,16 @@ class ModelsPage(QWidget):
         self.ctx_note.setText(f"该模型最大支持 {api.fmt_ctx(ctx_max)}（{ctx_max:,}）；长上下文更吃显存/内存，改完建议先去「内存预检」算一算。")
         # others
         self.conc_spin.setValue(int(entry.get("max_running") or 1))
-        idx = self.vision_combo.findData(str(entry.get("vision") or "dynamic"))
-        self.vision_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        has_vision = bool(prof.get("vision", True))
+        self.vision_combo.setEnabled(has_vision)
+        self.vision_combo.setToolTip("" if has_vision else "该模型包不含视觉编码器（vision/mmproj），只能文本输入")
+        idx = self.vision_combo.findData(str(entry.get("vision") or ("dynamic" if has_vision else "off")))
+        self.vision_combo.setCurrentIndex(idx if idx >= 0 else self.vision_combo.findData("off"))
         idx = self.pool_combo.findData(str(entry.get("kv_pool") or "on"))
         self.pool_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        has_ple = bool(prof.get("ple", False))
+        self.ple_combo.setEnabled(has_ple)
+        self.ple_combo.setToolTip("" if has_ple else "该模型没有 n-gram 表，不接受 --ple-io 参数")
         idx = self.ple_combo.findData(str(entry.get("ple_io") or "direct"))
         self.ple_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self._loading = False
@@ -372,9 +378,10 @@ class ModelsPage(QWidget):
         entry["alias"] = self.alias_edit.text().strip() or entry.get("alias") or "model"
         entry["kv"] = self.kv_combo.currentData() or entry.get("kv")
         entry["max_running"] = int(self.conc_spin.value())
-        entry["vision"] = self.vision_combo.currentData() or entry.get("vision")
+        prof = self._profile(entry)
+        entry["vision"] = (self.vision_combo.currentData() or "off") if prof.get("vision", True) else "off"
         entry["kv_pool"] = self.pool_combo.currentData() or entry.get("kv_pool")
-        entry["ple_io"] = self.ple_combo.currentData() or entry.get("ple_io")
+        entry["ple_io"] = (self.ple_combo.currentData() or "direct") if prof.get("ple", False) else ""
         self._mark_dirty()
 
     def _mark_dirty(self):
