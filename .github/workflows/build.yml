@@ -36,6 +36,9 @@ jobs:
 
       - name: Build exe
         shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: |
           python -c "import sys, PySide6, PyInstaller; print(sys.version); print('PySide6', PySide6.__version__); print('PyInstaller', PyInstaller.__version__)"
           python build_exe.py 2>&1 | Tee-Object -FilePath build.log

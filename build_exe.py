@@ -62,7 +62,17 @@ DESKTOP_MODULES = [
 ]
 
 
+def _utf8_stdout():
+    """GitHub Actions / 非 UTF-8 控制台下打印中文会 UnicodeEncodeError，统一强制 UTF-8。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main(argv=None) -> int:
+    _utf8_stdout()
     argv = list(sys.argv[1:] if argv is None else argv)
     onedir = "--onedir" in argv
     clean = "--no-clean" not in argv
