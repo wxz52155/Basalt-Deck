@@ -35,7 +35,22 @@ jobs:
           pip install pyinstaller "pyside6-essentials==6.8.*"
 
       - name: Build exe
-        run: python build_exe.py
+        shell: pwsh
+        run: |
+          python -c "import sys, PySide6, PyInstaller; print(sys.version); print('PySide6', PySide6.__version__); print('PyInstaller', PyInstaller.__version__)"
+          python build_exe.py 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "build_exe.py failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Package artifacts
         shell: pwsh
